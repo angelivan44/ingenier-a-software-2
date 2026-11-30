@@ -31,8 +31,14 @@ ALTER TABLE links ADD COLUMN IF NOT EXISTS delete_token_hash TEXT NOT NULL DEFAU
 const addExpiresAt = `
 ALTER TABLE links ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ`
 
-// linkColumns son las columnas que se leen de cada enlace, en el orden de scanLink.
+// linkColumns son las columnas de cada enlace, en el orden de scanLink y de
+// linkValues. Agregar una columna se hace aquí y en esas dos funciones.
 const linkColumns = `code, url, clicks, created_at, delete_token_hash, expires_at`
+
+// insertLink guarda un enlace nuevo sin pisar uno existente.
+const insertLink = `INSERT INTO links (` + linkColumns + `)
+	VALUES ($1, $2, $3, $4, $5, $6)
+	ON CONFLICT (code) DO NOTHING`
 
 // PostgresStore guarda los enlaces en Postgres, así sobreviven a los
 // reinicios y se comparten entre instancias.
@@ -74,11 +80,7 @@ func (p *PostgresStore) Close() {
 
 // Save guarda el enlace o devuelve ErrCodeExists si el código ya existe.
 func (p *PostgresStore) Save(ctx context.Context, link Link) error {
-	result, err := p.pool.Exec(ctx,
-		`INSERT INTO links (code, url, clicks, created_at, delete_token_hash, expires_at)
-		 VALUES ($1, $2, $3, $4, $5, $6)
-		 ON CONFLICT (code) DO NOTHING`,
-		link.Code, link.URL, link.Clicks, link.CreatedAt, link.DeleteTokenHash, nullableTime(link.ExpiresAt))
+	result, err := p.pool.Exec(ctx, insertLink, linkValues(link)...)
 	if err != nil {
 		return err
 	}
@@ -131,6 +133,11 @@ func scanLink(row pgx.Row) (Link, error) {
 		link.ExpiresAt = expiresAt.UTC()
 	}
 	return link, nil
+}
+
+// linkValues devuelve los valores del enlace en el orden de linkColumns.
+func linkValues(link Link) []any {
+	return []any{link.Code, link.URL, link.Clicks, link.CreatedAt, link.DeleteTokenHash, nullableTime(link.ExpiresAt)}
 }
 
 // nullableTime convierte la hora cero en NULL para la base de datos.
