@@ -226,11 +226,7 @@ func (s *Service) Delete(ctx context.Context, code, token string) error {
 		return fmt.Errorf("buscar enlace: %w", err)
 	}
 
-	// Los enlaces creados antes de esta función no tienen token: nadie
-	// puede eliminarlos. La comparación en tiempo constante evita deducir
-	// el hash midiendo cuánto tarda la respuesta.
-	if token == "" || link.DeleteTokenHash == "" ||
-		subtle.ConstantTimeCompare([]byte(hashToken(token)), []byte(link.DeleteTokenHash)) != 1 {
+	if !link.acceptsDeleteToken(token) {
 		return ErrForbidden
 	}
 
@@ -238,6 +234,17 @@ func (s *Service) Delete(ctx context.Context, code, token string) error {
 		return fmt.Errorf("eliminar enlace: %w", err)
 	}
 	return nil
+}
+
+// acceptsDeleteToken indica si el token permite eliminar el enlace. Los
+// enlaces creados antes de poder eliminarlos no tienen hash: nadie puede
+// borrarlos. La comparación en tiempo constante evita deducir el hash
+// midiendo cuánto tarda la respuesta.
+func (l Link) acceptsDeleteToken(token string) bool {
+	if token == "" || l.DeleteTokenHash == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(hashToken(token)), []byte(l.DeleteTokenHash)) == 1
 }
 
 // hashToken devuelve el SHA-256 del token en hexadecimal.
