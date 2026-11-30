@@ -122,38 +122,43 @@ func NewServiceWithClock(store Store, now func() time.Time) *Service {
 // Create valida los datos y guarda un enlace con el alias pedido o con un
 // código nuevo.
 func (s *Service) Create(ctx context.Context, input NewLink) (Link, error) {
-	target, err := validateURL(input.URL)
+	target, err := validateNewLink(input)
 	if err != nil {
 		return Link{}, err
 	}
-	if pointsTo(target, input.ServiceHost) {
-		return Link{}, ErrSelfLink
-	}
-	if input.ExpiresInDays < 0 || input.ExpiresInDays > maxExpirationDays {
-		return Link{}, ErrInvalidExpiration
-	}
-
 	if input.Alias != "" {
 		return s.createWithAlias(ctx, target, input)
 	}
+	return s.createWithRandomCode(ctx, target, input.ExpiresInDays)
+}
 
-	// Una colisión es muy improbable, pero se reintenta con otro código.
+// validateNewLink revisa la URL, que no apunte al acortador y el plazo de
+// expiración. Devuelve la URL sin espacios.
+func validateNewLink(input NewLink) (string, error) {
+	target, err := validateURL(input.URL)
+	if err != nil {
+		return "", err
+	}
+	if pointsTo(target, input.ServiceHost) {
+		return "", ErrSelfLink
+	}
+	if input.ExpiresInDays < 0 || input.ExpiresInDays > maxExpirationDays {
+		return "", ErrInvalidExpiration
+	}
+	return target, nil
+}
+
+// createWithRandomCode guarda el enlace con un código aleatorio. Una colisión
+// es muy improbable, pero se reintenta con otro código.
+func (s *Service) createWithRandomCode(ctx context.Context, target string, expiresInDays int) (Link, error) {
 	for range maxAttempts {
 		code, err := generateCode()
 		if err != nil {
 			return Link{}, fmt.Errorf("generar código: %w", err)
 		}
-
-		link, err := s.newLink(code, target, input.ExpiresInDays)
-		if err != nil {
-			return Link{}, err
-		}
-		err = s.store.Save(ctx, link)
-		if err == nil {
-			return link, nil
-		}
+		link, err := s.saveNew(ctx, code, target, expiresInDays)
 		if !errors.Is(err, ErrCodeExists) {
-			return Link{}, fmt.Errorf("guardar enlace: %w", err)
+			return link, err
 		}
 	}
 	return Link{}, fmt.Errorf("sin código libre tras %d intentos: %w", maxAttempts, ErrCodeExists)
@@ -165,14 +170,23 @@ func (s *Service) createWithAlias(ctx context.Context, target string, input NewL
 	if err := validateAlias(input.Alias); err != nil {
 		return Link{}, err
 	}
+	link, err := s.saveNew(ctx, input.Alias, target, input.ExpiresInDays)
+	if errors.Is(err, ErrCodeExists) {
+		return Link{}, ErrAliasTaken
+	}
+	return link, err
+}
 
-	link, err := s.newLink(input.Alias, target, input.ExpiresInDays)
+// saveNew arma el enlace y lo guarda. Si el código ya existe devuelve el
+// error tal cual, para que quien llama decida si reintenta.
+func (s *Service) saveNew(ctx context.Context, code, target string, expiresInDays int) (Link, error) {
+	link, err := s.newLink(code, target, expiresInDays)
 	if err != nil {
 		return Link{}, err
 	}
 	err = s.store.Save(ctx, link)
 	if errors.Is(err, ErrCodeExists) {
-		return Link{}, ErrAliasTaken
+		return Link{}, err
 	}
 	if err != nil {
 		return Link{}, fmt.Errorf("guardar enlace: %w", err)
