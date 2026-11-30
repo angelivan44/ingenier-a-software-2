@@ -148,18 +148,8 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 		ExpiresInDays: req.ExpiresInDays,
 		ServiceHost:   r.Host,
 	})
-	if errors.Is(err, links.ErrInvalidURL) || errors.Is(err, links.ErrInvalidAlias) ||
-		errors.Is(err, links.ErrInvalidExpiration) || errors.Is(err, links.ErrSelfLink) {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if errors.Is(err, links.ErrAliasTaken) {
-		writeError(w, http.StatusConflict, err.Error())
-		return
-	}
 	if err != nil {
-		log.Printf("no se pudo crear el enlace: %v", err)
-		writeError(w, http.StatusInternalServerError, "no se pudo crear el enlace")
+		writeServiceError(w, err, "no se pudo crear el enlace")
 		return
 	}
 
@@ -178,12 +168,8 @@ func (s *Server) deleteLink(w http.ResponseWriter, r *http.Request) {
 	}
 
 	err := s.links.Delete(r.Context(), r.PathValue("code"), strings.TrimSpace(token))
-	if errors.Is(err, links.ErrForbidden) {
-		writeError(w, http.StatusForbidden, err.Error())
-		return
-	}
 	if err != nil {
-		writeLookupError(w, err)
+		writeServiceError(w, err, "no se pudo obtener el enlace")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -194,7 +180,7 @@ func (s *Server) deleteLink(w http.ResponseWriter, r *http.Request) {
 func (s *Server) linkStats(w http.ResponseWriter, r *http.Request) {
 	link, err := s.links.Resolve(r.Context(), r.PathValue("code"))
 	if err != nil {
-		writeLookupError(w, err)
+		writeServiceError(w, err, "no se pudo obtener el enlace")
 		return
 	}
 	writeJSON(w, http.StatusOK, newLinkResponse(r, link))
@@ -210,7 +196,7 @@ func (s *Server) redirect(w http.ResponseWriter, r *http.Request) {
 
 	link, err := lookup(r.Context(), r.PathValue("code"))
 	if err != nil {
-		writeLookupError(w, err)
+		writeServiceError(w, err, "no se pudo obtener el enlace")
 		return
 	}
 
@@ -219,18 +205,34 @@ func (s *Server) redirect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, link.URL, http.StatusFound)
 }
 
-// writeLookupError responde a un error al buscar un enlace.
-func writeLookupError(w http.ResponseWriter, err error) {
-	if errors.Is(err, links.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "enlace no encontrado")
-		return
+// serviceErrors asocia cada error de negocio con su código HTTP. Es el único
+// lugar donde se decide esa traducción: un error nuevo se agrega aquí.
+var serviceErrors = []struct {
+	err    error
+	status int
+}{
+	{links.ErrInvalidURL, http.StatusBadRequest},
+	{links.ErrInvalidAlias, http.StatusBadRequest},
+	{links.ErrInvalidExpiration, http.StatusBadRequest},
+	{links.ErrSelfLink, http.StatusBadRequest},
+	{links.ErrForbidden, http.StatusForbidden},
+	{links.ErrNotFound, http.StatusNotFound},
+	{links.ErrAliasTaken, http.StatusConflict},
+	{links.ErrExpired, http.StatusGone},
+}
+
+// writeServiceError responde a un error del servicio. Los errores de negocio
+// muestran su mensaje; cualquier otro es interno: se registra y se responde
+// 500 con internalMessage, sin exponer el detalle.
+func writeServiceError(w http.ResponseWriter, err error, internalMessage string) {
+	for _, known := range serviceErrors {
+		if errors.Is(err, known.err) {
+			writeError(w, known.status, known.err.Error())
+			return
+		}
 	}
-	if errors.Is(err, links.ErrExpired) {
-		writeError(w, http.StatusGone, err.Error())
-		return
-	}
-	log.Printf("no se pudo obtener el enlace: %v", err)
-	writeError(w, http.StatusInternalServerError, "no se pudo obtener el enlace")
+	log.Printf("%s: %v", internalMessage, err)
+	writeError(w, http.StatusInternalServerError, internalMessage)
 }
 
 // baseURL arma la dirección pública a partir de la petición recibida.
