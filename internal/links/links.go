@@ -21,10 +21,16 @@ const (
 	codeLength  = 7
 	tokenLength = 32
 	maxAttempts = 5
-	// maxExpirationDays es el plazo máximo que se puede pedir para que un
-	// enlace venza.
+	alphabet    = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+	// Plazo en días que se puede pedir para que un enlace venza. Cero
+	// significa que no vence.
+	minExpirationDays = 1
 	maxExpirationDays = 365
-	alphabet          = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+	// Largo permitido para un alias.
+	minAliasLength = 3
+	maxAliasLength = 30
 )
 
 var (
@@ -37,19 +43,20 @@ var (
 	// ErrSelfLink indica que la URL apunta al propio acortador.
 	ErrSelfLink = errors.New("la URL no puede apuntar al propio acortador")
 	// ErrInvalidAlias indica que el alias pedido no cumple el formato.
-	ErrInvalidAlias = errors.New("el alias debe tener de 3 a 30 letras, números, guiones o guiones bajos y no ser una ruta reservada")
+	ErrInvalidAlias = fmt.Errorf("el alias debe tener de %d a %d letras, números, guiones o guiones bajos y no ser una ruta reservada",
+		minAliasLength, maxAliasLength)
 	// ErrAliasTaken indica que otro enlace ya usa el alias pedido.
 	ErrAliasTaken = errors.New("el alias ya está en uso")
 	// ErrForbidden indica que el token no permite eliminar el enlace.
 	ErrForbidden = errors.New("el token no permite eliminar este enlace")
 	// ErrInvalidExpiration indica que el plazo de expiración está fuera de rango.
-	ErrInvalidExpiration = errors.New("expires_in_days debe estar entre 1 y 365")
+	ErrInvalidExpiration = fmt.Errorf("expires_in_days debe estar entre %d y %d", minExpirationDays, maxExpirationDays)
 	// ErrExpired indica que el enlace ya venció.
 	ErrExpired = errors.New("el enlace expiró")
 )
 
 // aliasPattern define los caracteres y el largo permitidos para un alias.
-var aliasPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{3,30}$`)
+var aliasPattern = regexp.MustCompile(fmt.Sprintf(`^[a-zA-Z0-9_-]{%d,%d}$`, minAliasLength, maxAliasLength))
 
 // reservedAliases son rutas del servidor: un alias con ese nombre nunca
 // llegaría a redirigir.
@@ -142,10 +149,16 @@ func validateNewLink(input NewLink) (string, error) {
 	if pointsTo(target, input.ServiceHost) {
 		return "", ErrSelfLink
 	}
-	if input.ExpiresInDays < 0 || input.ExpiresInDays > maxExpirationDays {
+	if !validExpiration(input.ExpiresInDays) {
 		return "", ErrInvalidExpiration
 	}
 	return target, nil
+}
+
+// validExpiration acepta cero, que significa sin vencimiento, o un plazo
+// dentro del rango permitido.
+func validExpiration(days int) bool {
+	return days == 0 || (days >= minExpirationDays && days <= maxExpirationDays)
 }
 
 // createWithRandomCode guarda el enlace con un código aleatorio. Una colisión
