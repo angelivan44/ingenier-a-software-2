@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -20,16 +21,61 @@ type OracleStore struct {
 	db *sql.DB
 }
 
+// Valores del pool cuando OracleConfig no los indica. Están pensados para un
+// servidor con muchas peticiones simultáneas y cortas.
+const (
+	defaultMaxOpen     = 20
+	defaultMaxIdle     = 5
+	defaultMaxLifetime = 30 * time.Minute
+	defaultMaxIdleTime = 5 * time.Minute
+)
+
+// OracleConfig reúne los datos de conexión y del pool. Solo DSN es
+// obligatorio: los campos en cero toman el valor por defecto.
+type OracleConfig struct {
+	DSN string
+	// MaxOpen es el máximo de conexiones abiertas a la vez.
+	MaxOpen int
+	// MaxIdle es cuántas conexiones sin uso se conservan listas.
+	MaxIdle int
+	// MaxLifetime es cuánto vive una conexión antes de renovarse.
+	MaxLifetime time.Duration
+	// MaxIdleTime es cuánto puede estar sin uso antes de cerrarse.
+	MaxIdleTime time.Duration
+}
+
+// withDefaults completa los campos que llegaron en cero.
+func (c OracleConfig) withDefaults() OracleConfig {
+	if c.MaxOpen <= 0 {
+		c.MaxOpen = defaultMaxOpen
+	}
+	if c.MaxIdle <= 0 {
+		c.MaxIdle = defaultMaxIdle
+	}
+	if c.MaxLifetime <= 0 {
+		c.MaxLifetime = defaultMaxLifetime
+	}
+	if c.MaxIdleTime <= 0 {
+		c.MaxIdleTime = defaultMaxIdleTime
+	}
+	return c
+}
+
 // NewOracleStore se conecta a Oracle y configura el pool de conexiones.
-func NewOracleStore(ctx context.Context, dsn string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration) (*OracleStore, error) {
-	db, err := sql.Open("oracle", dsn)
+func NewOracleStore(ctx context.Context, config OracleConfig) (*OracleStore, error) {
+	if config.DSN == "" {
+		return nil, errors.New("falta la conexión a Oracle (DSN)")
+	}
+	config = config.withDefaults()
+
+	db, err := sql.Open("oracle", config.DSN)
 	if err != nil {
 		return nil, fmt.Errorf("abrir conexión a Oracle: %w", err)
 	}
-	db.SetMaxOpenConns(maxOpen)
-	db.SetMaxIdleConns(maxIdle)
-	db.SetConnMaxLifetime(maxLifetime)
-	db.SetConnMaxIdleTime(maxIdleTime)
+	db.SetMaxOpenConns(config.MaxOpen)
+	db.SetMaxIdleConns(config.MaxIdle)
+	db.SetConnMaxLifetime(config.MaxLifetime)
+	db.SetConnMaxIdleTime(config.MaxIdleTime)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("conectar a Oracle: %w", err)

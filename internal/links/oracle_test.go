@@ -19,7 +19,7 @@ func newTestOracle(t *testing.T) *OracleStore {
 		t.Skip("TEST_ORACLE_DSN no está definida")
 	}
 
-	store, err := NewOracleStore(context.Background(), dsn, 10, 5, 30*time.Minute, 5*time.Minute)
+	store, err := NewOracleStore(context.Background(), OracleConfig{DSN: dsn})
 	if err != nil {
 		t.Fatalf("no se pudo conectar: %v", err)
 	}
@@ -177,5 +177,22 @@ func TestOracleGuardaVarios(t *testing.T) {
 	}
 	if guardados != 3 {
 		t.Errorf("guardados = %d, se esperaban 3 (el repetido se salta)", guardados)
+	}
+}
+
+func TestOracleConfigCompletaLosValoresPorDefecto(t *testing.T) {
+	config := OracleConfig{DSN: "oracle://x", MaxOpen: 50}.withDefaults()
+
+	if config.MaxOpen != 50 {
+		t.Errorf("MaxOpen = %d, se debe respetar el valor indicado", config.MaxOpen)
+	}
+	if config.MaxIdle != defaultMaxIdle || config.MaxLifetime != defaultMaxLifetime || config.MaxIdleTime != defaultMaxIdleTime {
+		t.Errorf("valores por defecto incompletos: %+v", config)
+	}
+}
+
+func TestOracleExigeLaConexion(t *testing.T) {
+	if _, err := NewOracleStore(context.Background(), OracleConfig{}); err == nil {
+		t.Fatal("se esperaba un error por DSN vacío")
 	}
 }

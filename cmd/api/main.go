@@ -38,7 +38,7 @@ func newStore() (links.Store, error) {
 	if oracleDSN := os.Getenv("ORACLE_DSN"); oracleDSN != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 		defer cancel()
-		return links.NewOracleStore(ctx, oracleDSN, 20, 5, 30*time.Minute, 5*time.Minute)
+		return links.NewOracleStore(ctx, links.OracleConfig{DSN: oracleDSN})
 	}
 
 	databaseURL := os.Getenv("DATABASE_URL")
