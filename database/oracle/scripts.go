@@ -10,9 +10,17 @@ import (
 //go:embed migraciones/*.sql
 var migraciones embed.FS
 
+//go:embed pruebas/*.sql
+var pruebas embed.FS
+
 // Migraciones devuelve los scripts versionados (V001__nombre.sql, ...).
 func Migraciones() fs.FS {
 	return subdirectorio(migraciones, "migraciones")
+}
+
+// Pruebas devuelve los paquetes de pruebas PL/SQL.
+func Pruebas() fs.FS {
+	return subdirectorio(pruebas, "pruebas")
 }
 
 func subdirectorio(origen embed.FS, nombre string) fs.FS {
