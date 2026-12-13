@@ -129,6 +129,9 @@ CREATE OR REPLACE PACKAGE BODY pkg_mantenimiento AS
         v_cantidad   t_cantidad;
         v_sumados    NUMBER := 0;
     BEGIN
+        -- El SAVEPOINT va primero: el manejador de errores vuelve a él, y
+        -- Oracle da ORA-01086 si se intenta volver a uno que no se creó.
+        SAVEPOINT sp_cierre;
         p_enlaces := 0;
         p_clics := 0;
         IF p_dia IS NULL THEN
@@ -137,8 +140,6 @@ CREATE OR REPLACE PACKAGE BODY pkg_mantenimiento AS
         v_dia := TRUNC(p_dia);
         v_inicio := inicio_del_dia(v_dia);
         v_fin := v_inicio + INTERVAL '1' DAY;
-
-        SAVEPOINT sp_cierre;
 
         -- 1. Aparta los clics a consolidar. Los que entren después quedan en
         --    'N' y los toma el siguiente cierre: ninguno se cuenta dos veces.

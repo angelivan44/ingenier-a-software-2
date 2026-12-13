@@ -194,3 +194,34 @@ func TestEjecutarInformaLaSentenciaQueFalla(t *testing.T) {
 		t.Fatalf("error = %v, debe indicar el archivo y la sentencia", err)
 	}
 }
+
+// TestPruebasPLSQL instala pkg_pruebas y ejecuta todas las pruebas de los
+// paquetes dentro de Oracle. Así `go test` también valida el PL/SQL.
+func TestPruebasPLSQL(t *testing.T) {
+	db := abrirOracle(t)
+	scripts, err := Leer(oracle.Migraciones())
+	if err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+	if _, err := Aplicar(context.Background(), db, scripts); err != nil {
+		t.Fatalf("no se pudo migrar: %v", err)
+	}
+
+	reporte, err := CorrerPruebas(context.Background(), db, oracle.Pruebas())
+	if err != nil {
+		t.Fatalf("no se pudieron ejecutar las pruebas: %v", err)
+	}
+
+	if reporte.Total == 0 {
+		t.Fatal("pkg_pruebas no ejecutó ninguna prueba")
+	}
+	for _, linea := range strings.Split(strings.TrimSpace(reporte.Detalle), "\n") {
+		if strings.HasPrefix(linea, "FALLA") {
+			t.Error(linea)
+		}
+	}
+	if reporte.Fallidas > 0 {
+		t.Errorf("%d de %d pruebas PL/SQL fallaron", reporte.Fallidas, reporte.Total)
+	}
+	t.Logf("pruebas PL/SQL: %d ejecutadas, %d fallidas", reporte.Total, reporte.Fallidas)
+}
