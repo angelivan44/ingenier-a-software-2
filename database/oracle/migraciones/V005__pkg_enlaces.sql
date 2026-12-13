@@ -159,6 +159,8 @@ CREATE OR REPLACE PACKAGE BODY pkg_enlaces AS
         v_detalle  VARCHAR2(1000);
         v_fila     PLS_INTEGER;
     BEGIN
+        -- Va primero porque el manejador de errores vuelve a este punto.
+        SAVEPOINT sp_lote;
         p_insertados := 0;
         p_rechazados := 0;
 
@@ -194,7 +196,6 @@ CREATE OR REPLACE PACKAGE BODY pkg_enlaces AS
         -- 2. Inserta todas las filas en una sola ida al motor. SAVE EXCEPTIONS
         --    aparta las que fallan (código repetido, URL inválida, fecha mal
         --    escrita) y sigue con las demás.
-        SAVEPOINT sp_lote;
         BEGIN
             FORALL i IN 1 .. v_codigos.COUNT SAVE EXCEPTIONS
                 INSERT INTO enlaces (codigo, url, creado_en, expira_en, token_hash, lote_id)
