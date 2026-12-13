@@ -31,9 +31,16 @@ func main() {
 	log.Fatal(http.ListenAndServe(":"+port, server.New(service)))
 }
 
-// newStore elige el almacenamiento según el entorno: Postgres si hay
-// DATABASE_URL y, si no, memoria para probar sin base de datos.
+// newStore elige el almacenamiento según el entorno: Oracle si hay
+// ORACLE_DSN, Postgres si hay DATABASE_URL y, si no, memoria para probar sin
+// base de datos.
 func newStore() (links.Store, error) {
+	if oracleDSN := os.Getenv("ORACLE_DSN"); oracleDSN != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
+		defer cancel()
+		return links.NewOracleStore(ctx, oracleDSN, 20, 5, 30*time.Minute, 5*time.Minute)
+	}
+
 	databaseURL := os.Getenv("DATABASE_URL")
 	if databaseURL == "" {
 		log.Print("DATABASE_URL no definida: los enlaces se guardan en memoria")
