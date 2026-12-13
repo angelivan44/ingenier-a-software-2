@@ -3,19 +3,19 @@ package links
 import (
 	"context"
 	"database/sql"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
-	// Registra el driver "oracle" en database/sql.
-	_ "github.com/sijms/go-ora/v2"
+	go_ora "github.com/sijms/go-ora/v2"
 )
 
-// oracleColumns son las columnas de cada enlace, en el orden de scanOracle.
-const oracleColumns = `codigo, url, clics, creado_en, expira_en, token_hash`
+// formatoFecha es el formato de fecha que espera pkg_enlaces.importar_lote.
+const formatoFecha = "2006-01-02T15:04:05.000000-07:00"
 
-// OracleStore guarda los enlaces en Oracle Database.
+// OracleStore guarda los enlaces en Oracle Database. No contiene SQL de
+// negocio: cada operación es una llamada a un procedimiento de pkg_enlaces.
 type OracleStore struct {
 	db *sql.DB
 }
@@ -44,105 +44,101 @@ func (o *OracleStore) Close() {
 
 // Save guarda el enlace o devuelve ErrCodeExists si el código ya existe.
 func (o *OracleStore) Save(ctx context.Context, link Link) error {
-	var expiresAt sql.NullTime
-	if !link.ExpiresAt.IsZero() {
-		expiresAt = sql.NullTime{Time: link.ExpiresAt, Valid: true}
-	}
-	var tokenHash sql.NullString
-	if link.DeleteTokenHash != "" {
-		tokenHash = sql.NullString{String: link.DeleteTokenHash, Valid: true}
-	}
-	_, err := o.db.ExecContext(ctx,
-		`INSERT INTO enlaces (codigo, url, clics, creado_en, expira_en, token_hash)
-		 VALUES (:1, :2, :3, :4, :5, :6)`,
-		link.Code, link.URL, link.Clicks, link.CreatedAt, expiresAt, tokenHash)
-	if err != nil {
-		// ORA-00001: se violó la restricción única del código.
-		if strings.Contains(err.Error(), "ORA-00001") {
-			return ErrCodeExists
-		}
-		return err
-	}
-	return nil
+	var id sql.NullInt64
+	_, err := o.db.ExecContext(ctx, `BEGIN pkg_enlaces.crear(:1, :2, :3, :4, :5, :6); END;`,
+		link.Code, link.URL, link.CreatedAt, oracleTime(link.ExpiresAt), oracleString(link.DeleteTokenHash),
+		sql.Out{Dest: &id})
+	return oracleError(err)
 }
 
-// SaveAll guarda varios enlaces, uno por uno, y devuelve cuántos guardó. Los
-// que ya existen se saltan.
+// SaveAll guarda varios enlaces en una sola llamada y devuelve cuántos guardó.
+// Los que ya existen se saltan.
 func (o *OracleStore) SaveAll(ctx context.Context, all []Link) (int, error) {
-	saved := 0
-	for _, link := range all {
-		err := o.Save(ctx, link)
-		if errors.Is(err, ErrCodeExists) {
-			continue
-		}
-		if err != nil {
-			return saved, err
-		}
-		saved++
+	type fila struct {
+		Codigo    string  `json:"codigo"`
+		URL       string  `json:"url"`
+		CreadoEn  string  `json:"creado_en"`
+		ExpiraEn  *string `json:"expira_en"`
+		TokenHash *string `json:"token_hash"`
 	}
-	return saved, nil
+	filas := make([]fila, 0, len(all))
+	for _, link := range all {
+		f := fila{Codigo: link.Code, URL: link.URL, CreadoEn: link.CreatedAt.UTC().Format(formatoFecha)}
+		if !link.ExpiresAt.IsZero() {
+			expira := link.ExpiresAt.UTC().Format(formatoFecha)
+			f.ExpiraEn = &expira
+		}
+		if link.DeleteTokenHash != "" {
+			f.TokenHash = &link.DeleteTokenHash
+		}
+		filas = append(filas, f)
+	}
+	lote, err := json.Marshal(filas)
+	if err != nil {
+		return 0, err
+	}
+
+	var loteID, insertados, rechazados sql.NullInt64
+	_, err = o.db.ExecContext(ctx, `BEGIN pkg_enlaces.importar_lote(:1, :2, :3, :4); END;`,
+		go_ora.Clob{String: string(lote), Valid: true},
+		sql.Out{Dest: &loteID, In: true}, sql.Out{Dest: &insertados}, sql.Out{Dest: &rechazados})
+	if err != nil {
+		return 0, oracleError(err)
+	}
+	return int(insertados.Int64), nil
 }
 
 // Find devuelve el enlace o ErrNotFound si el código no existe.
 func (o *OracleStore) Find(ctx context.Context, code string) (Link, error) {
-	row := o.db.QueryRowContext(ctx,
-		`SELECT `+oracleColumns+` FROM enlaces WHERE codigo = :1`, code)
-	return scanOracle(row)
+	return o.callForLink(ctx, `BEGIN :1 := pkg_enlaces.buscar(:2); END;`,
+		func(cursor *go_ora.RefCursor) []any { return []any{sql.Out{Dest: cursor}, code} })
 }
 
 // IncrementClicks suma un clic, lo anota en la bitácora de clics y devuelve
-// el enlace actualizado.
+// el enlace actualizado. Todo ocurre dentro de pkg_enlaces.registrar_clic.
 func (o *OracleStore) IncrementClicks(ctx context.Context, code string) (Link, error) {
-	tx, err := o.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Link{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	result, err := tx.ExecContext(ctx, `UPDATE enlaces SET clics = clics + 1 WHERE codigo = :1`, code)
-	if err != nil {
-		return Link{}, err
-	}
-	if n, _ := result.RowsAffected(); n == 0 {
-		return Link{}, ErrNotFound
-	}
-	_, err = tx.ExecContext(ctx,
-		`INSERT INTO clics (enlace_id, ocurrido_en)
-		 SELECT id, :1 FROM enlaces WHERE codigo = :2`, time.Now().UTC(), code)
-	if err != nil {
-		return Link{}, err
-	}
-	link, err := scanOracle(tx.QueryRowContext(ctx,
-		`SELECT `+oracleColumns+` FROM enlaces WHERE codigo = :1`, code))
-	if err != nil {
-		return Link{}, err
-	}
-	return link, tx.Commit()
+	return o.callForLink(ctx, `BEGIN pkg_enlaces.registrar_clic(:1, :2, :3); END;`,
+		func(cursor *go_ora.RefCursor) []any { return []any{code, time.Now().UTC(), sql.Out{Dest: cursor}} })
 }
 
 // Delete borra el enlace o devuelve ErrNotFound si el código no existe.
 func (o *OracleStore) Delete(ctx context.Context, code string) error {
-	result, err := o.db.ExecContext(ctx, `DELETE FROM enlaces WHERE codigo = :1`, code)
-	if err != nil {
-		return err
-	}
-	if n, _ := result.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	_, err = o.db.ExecContext(ctx,
-		`INSERT INTO auditoria (operacion, codigo, filas) VALUES ('ELIMINAR', :1, 1)`, code)
-	return err
+	_, err := o.db.ExecContext(ctx, `BEGIN pkg_enlaces.eliminar(:1); END;`, code)
+	return oracleError(err)
 }
 
-func scanOracle(row *sql.Row) (Link, error) {
+// callForLink ejecuta un bloque que devuelve un cursor con un enlace y lo lee.
+// La llamada y la lectura usan la misma conexión: el cursor vive en la sesión
+// que lo abrió. Cursor y conexión se cierran siempre, también si hay error.
+func (o *OracleStore) callForLink(ctx context.Context, block string, args func(*go_ora.RefCursor) []any) (Link, error) {
+	conn, err := o.db.Conn(ctx)
+	if err != nil {
+		return Link{}, err
+	}
+	defer func() { _ = conn.Close() }()
+
+	var cursor go_ora.RefCursor
+	if _, err := conn.ExecContext(ctx, block, args(&cursor)...); err != nil {
+		return Link{}, oracleError(err)
+	}
+	defer func() { _ = cursor.Close() }()
+
+	rows, err := go_ora.WrapRefCursor(ctx, conn, &cursor)
+	if err != nil {
+		return Link{}, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return Link{}, err
+		}
+		return Link{}, ErrNotFound
+	}
 	var link Link
 	var expiresAt sql.NullTime
 	var tokenHash sql.NullString
-	err := row.Scan(&link.Code, &link.URL, &link.Clicks, &link.CreatedAt, &expiresAt, &tokenHash)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Link{}, ErrNotFound
-	}
-	if err != nil {
+	if err := rows.Scan(&link.Code, &link.URL, &link.Clicks, &link.CreatedAt, &expiresAt, &tokenHash); err != nil {
 		return Link{}, err
 	}
 	link.CreatedAt = link.CreatedAt.UTC()
@@ -152,4 +148,30 @@ func scanOracle(row *sql.Row) (Link, error) {
 	// Oracle guarda la cadena vacía como NULL.
 	link.DeleteTokenHash = tokenHash.String
 	return link, nil
+}
+
+// oracleError convierte los códigos de pkg_errores en los errores del dominio.
+func oracleError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case strings.Contains(err.Error(), "ORA-20001"):
+		return ErrCodeExists
+	case strings.Contains(err.Error(), "ORA-20002"):
+		return ErrNotFound
+	case strings.Contains(err.Error(), "ORA-20004"):
+		return ErrExpired
+	}
+	return err
+}
+
+// oracleTime convierte la hora cero en NULL.
+func oracleTime(t time.Time) sql.NullTime {
+	return sql.NullTime{Time: t, Valid: !t.IsZero()}
+}
+
+// oracleString convierte la cadena vacía en NULL.
+func oracleString(s string) sql.NullString {
+	return sql.NullString{String: s, Valid: s != ""}
 }
