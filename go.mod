@@ -2,7 +2,10 @@ module github.com/angelivan44/ingenier-a-software-2
 
 go 1.25.0
 
-require github.com/jackc/pgx/v5 v5.12.0
+require (
+	github.com/jackc/pgx/v5 v5.12.0
+	github.com/sijms/go-ora/v2 v2.9.0
+)
 
 require (
 	github.com/jackc/pgpassfile v1.0.0 // indirect
