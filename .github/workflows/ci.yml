@@ -1,7 +1,8 @@
 name: CI/CD
 
-# Se ejecuta con cada push a las ramas que se integran y con cada pull request
-# hacia ellas. Tiene cuatro etapas:
+# Se ejecuta con cada push a las ramas que se integran, a las ramas de
+# integración y release que se preparan para fusionar, y con cada pull request
+# hacia main o develop. Tiene cuatro etapas:
 #
 #   verificar      análisis estático, migraciones, pruebas PL/SQL y de Go, cobertura
 #   carga          prueba de volumen de 10 000 registros contra Oracle
@@ -12,6 +13,8 @@ on:
     branches:
       - main
       - develop
+      - "integracion/**"
+      - "release/**"
   pull_request:
     branches:
       - main
