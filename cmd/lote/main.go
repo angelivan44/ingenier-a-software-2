@@ -77,14 +77,8 @@ func importar(ctx context.Context, db *sql.DB, args []string, salida io.Writer, 
 	if *ruta == "" {
 		return errors.New("falta -archivo")
 	}
-	archivo, err := os.Open(*ruta)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = archivo.Close() }()
-
 	enlaces := oracledb.NuevoEnlaces(db)
-	lote, rechazos, err := importacion.LeerCSV(archivo, links.NewService(enlaces), variable("SERVICE_HOST"))
+	lote, rechazos, err := leerArchivo(*ruta, links.NewService(enlaces), variable("SERVICE_HOST"))
 	if err != nil {
 		return err
 	}
@@ -104,6 +98,16 @@ func importar(ctx context.Context, db *sql.DB, args []string, salida io.Writer, 
 		resultado.LoteID, resultado.Insertados, resultado.Rechazados, len(rechazos),
 		time.Since(inicio).Round(time.Millisecond))
 	return nil
+}
+
+// leerArchivo abre el CSV, arma el lote y cierra el archivo.
+func leerArchivo(ruta string, preparador importacion.Preparador, dominio string) (*oracledb.Lote, []importacion.Rechazo, error) {
+	archivo, err := os.Open(ruta)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = archivo.Close() }()
+	return importacion.LeerCSV(archivo, preparador, dominio)
 }
 
 func listar(ctx context.Context, db *sql.DB, args []string, salida io.Writer, _ func(string) string) error {

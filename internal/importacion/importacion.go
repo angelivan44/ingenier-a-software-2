@@ -45,22 +45,19 @@ func LeerCSV(archivo io.Reader, preparador Preparador, dominio string) (*oracled
 		if errors.Is(err, io.EOF) {
 			return lote, rechazos, nil
 		}
+		var formato *csv.ParseError
+		if errors.As(err, &formato) {
+			rechazos = append(rechazos, Rechazo{Linea: formato.Line, Motivo: "la fila no es CSV válido"})
+			continue
+		}
 		if err != nil {
-			var formato *csv.ParseError
-			if errors.As(err, &formato) {
-				rechazos = append(rechazos, Rechazo{Linea: formato.Line, Motivo: "la fila no es CSV válido"})
-				continue
-			}
 			return nil, nil, fmt.Errorf("leer el archivo: %w", err)
 		}
 		// Solo después de una lectura correcta: FieldPos entra en pánico si
 		// la fila no se pudo leer.
 		linea, _ := lector.FieldPos(0)
 
-		enlace, err := prepararFila(campos, preparador, dominio)
-		if err == nil {
-			err = lote.Agregar(enlace)
-		}
+		err = agregarFila(lote, campos, preparador, dominio)
 		if errors.Is(err, oracledb.ErrLoteLleno) {
 			return nil, nil, fmt.Errorf("línea %d: %w", linea, err)
 		}
@@ -70,21 +67,31 @@ func LeerCSV(archivo io.Reader, preparador Preparador, dominio string) (*oracled
 	}
 }
 
+// agregarFila valida la fila y, si es válida, la suma al lote.
+func agregarFila(lote *oracledb.Lote, campos []string, preparador Preparador, dominio string) error {
+	enlace, err := prepararFila(campos, preparador, dominio)
+	if err != nil {
+		return err
+	}
+	return lote.Agregar(enlace)
+}
+
 // prepararFila valida una fila y arma su enlace.
 func prepararFila(campos []string, preparador Preparador, dominio string) (links.Link, error) {
 	if len(campos) > 3 {
 		return links.Link{}, fmt.Errorf("la fila tiene %d columnas y el máximo es 3", len(campos))
 	}
-	entrada := links.NewLink{URL: campos[0], ServiceHost: dominio}
-	if len(campos) > 1 {
-		entrada.Alias = strings.TrimSpace(campos[1])
+	// Completa las columnas opcionales para leerlas sin preguntar cuántas hay.
+	campos = append(campos, "", "")
+	dias, err := diasDeVigencia(campos[2])
+	if err != nil {
+		return links.Link{}, err
 	}
-	if len(campos) > 2 && strings.TrimSpace(campos[2]) != "" {
-		dias, err := strconv.Atoi(strings.TrimSpace(campos[2]))
-		if err != nil {
-			return links.Link{}, fmt.Errorf("los días de vigencia deben ser un número y llegó %q", campos[2])
-		}
-		entrada.ExpiresInDays = dias
+	entrada := links.NewLink{
+		URL:           campos[0],
+		Alias:         strings.TrimSpace(campos[1]),
+		ExpiresInDays: dias,
+		ServiceHost:   dominio,
 	}
 
 	enlace, err := preparador.Prepare(entrada)
@@ -94,4 +101,18 @@ func prepararFila(campos []string, preparador Preparador, dominio string) (links
 	enlace.DeleteToken = ""
 	enlace.DeleteTokenHash = ""
 	return enlace, nil
+}
+
+// diasDeVigencia interpreta la tercera columna. Vacía significa que el
+// enlace no vence.
+func diasDeVigencia(texto string) (int, error) {
+	texto = strings.TrimSpace(texto)
+	if texto == "" {
+		return 0, nil
+	}
+	dias, err := strconv.Atoi(texto)
+	if err != nil {
+		return 0, fmt.Errorf("los días de vigencia deben ser un número y llegó %q", texto)
+	}
+	return dias, nil
 }
