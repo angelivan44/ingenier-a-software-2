@@ -1,0 +1,55 @@
+# Entorno completo con Oracle: `docker compose up --build --wait`.
+#
+# Arranca en orden: la base, el runner que aplica las migraciones y, solo si
+# este termina bien, el servidor. Sirve igual en una máquina local que en el
+# entorno de QA del pipeline. Las credenciales por defecto son solo para
+# desarrollo: en otros entornos se definen con variables.
+services:
+  oracle:
+    # Oracle Database Free. La imagen oficial de 19c exige cuenta y licencia
+    # de Oracle; los scripts solo usan sintaxis disponible desde 19c.
+    image: gvenzl/oracle-free:23-slim-faststart
+    environment:
+      ORACLE_PASSWORD: ${ORACLE_SYS_PASSWORD:-sys_local}
+      APP_USER: acortador
+      APP_USER_PASSWORD: ${ORACLE_APP_PASSWORD:-acortador}
+    ports:
+      - "1521:1521"
+    volumes:
+      - datos-oracle:/opt/oracle/oradata
+    healthcheck:
+      test: ["CMD", "healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  # Aplica los scripts versionados que falten y termina.
+  migrar:
+    build: .
+    entrypoint: ["/migrar", "-esperar", "3m"]
+    environment:
+      ORACLE_DSN: oracle://acortador:${ORACLE_APP_PASSWORD:-acortador}@oracle:1521/FREEPDB1
+    depends_on:
+      oracle:
+        condition: service_healthy
+    restart: "no"
+
+  app:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      ORACLE_DSN: oracle://acortador:${ORACLE_APP_PASSWORD:-acortador}@oracle:1521/FREEPDB1
+      ORACLE_POOL_MAX: ${ORACLE_POOL_MAX:-20}
+    depends_on:
+      migrar:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:3000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  datos-oracle:

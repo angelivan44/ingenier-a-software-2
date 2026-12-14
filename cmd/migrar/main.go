@@ -11,7 +11,6 @@ import (
 	"database/sql"
 	"flag"
 	"fmt"
-	"io/fs"
 	"log"
 	"os"
 	"time"
@@ -48,7 +47,7 @@ func ejecutar(ctx context.Context, dsn, dir string, esperar time.Duration, prueb
 		return err
 	}
 
-	var origen fs.FS = oracle.Migraciones()
+	origen := oracle.Migraciones()
 	if dir != "" {
 		origen = os.DirFS(dir)
 	}

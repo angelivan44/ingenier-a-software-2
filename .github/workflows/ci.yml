@@ -1,8 +1,12 @@
-name: CI
+name: CI/CD
 
 # Se ejecuta con cada push a las ramas que se integran y con cada pull request
-# hacia ellas. Con la protección de ramas, un PR con pruebas fallidas no se
-# puede fusionar.
+# hacia ellas. Tiene cuatro etapas:
+#
+#   verificar      análisis estático, migraciones, pruebas PL/SQL y de Go, cobertura
+#   carga          prueba de volumen de 10 000 registros contra Oracle
+#   desplegar-qa   levanta todo con Docker Compose y corre la prueba de humo
+#   publicar       sube la imagen al registro (solo en main)
 on:
   push:
     branches:
@@ -13,22 +17,25 @@ on:
       - main
       - develop
 
-# Cobertura mínima aceptada, en porcentaje. Si baja, el pipeline falla.
 env:
+  # Cobertura mínima aceptada, en porcentaje. Si baja, el pipeline falla.
   COBERTURA_MINIMA: 70
+  # Base Oracle temporal de cada job. La clave solo existe dentro del runner.
+  ORACLE_DSN: oracle://acortador:acortador@localhost:1521/FREEPDB1
 
-# El pipeline solo necesita leer el código.
+# El pipeline solo necesita leer el código. El job que publica la imagen pide
+# su propio permiso.
 permissions:
   contents: read
 
 jobs:
   verificar:
-    name: Verificar código
+    name: Verificar código y base de datos
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
-    # Base de datos temporal para el entorno de prueba.
     services:
+      # Base temporal para las pruebas del almacenamiento en Postgres.
       postgres:
         image: postgres:17
         env:
@@ -41,6 +48,21 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+
+      # Base temporal para los scripts DDL, los paquetes PL/SQL y sus pruebas.
+      oracle:
+        image: gvenzl/oracle-free:23-slim-faststart
+        env:
+          ORACLE_PASSWORD: sys_ci
+          APP_USER: acortador
+          APP_USER_PASSWORD: acortador
+        ports:
+          - 1521:1521
+        options: >-
+          --health-cmd healthcheck.sh
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 30
 
     steps:
       - name: Descargar el código
@@ -72,10 +94,35 @@ jobs:
         with:
           version: v2.15.0
 
-      - name: Ejecutar pruebas
-        run: go test -race -covermode=atomic -coverprofile=coverage.out ./internal/...
+      - name: Compilar
+        run: go build -o bin/ ./cmd/...
+
+      # Ejecuta los scripts DDL y PL/SQL versionados sobre la base vacía. Falla
+      # si un script da error o deja un paquete sin compilar.
+      - name: Aplicar las migraciones de Oracle
+        run: ./bin/migrar -esperar 3m
+
+      # La segunda pasada no debe aplicar nada: comprueba que es repetible.
+      - name: Comprobar que migrar es idempotente
+        run: ./bin/migrar 2>&1 | tee /dev/stderr | grep -q "0 scripts aplicados ahora"
+
+      - name: Ejecutar pruebas PL/SQL
+        run: |
+          ./bin/migrar -pruebas 2>&1 | tee pruebas-plsql.txt
+          {
+            echo "## Pruebas PL/SQL"
+            echo
+            echo '```'
+            grep -E "^(PASA|FALLA|pruebas PL/SQL)" pruebas-plsql.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # -p 1: los paquetes comparten la base Oracle y se prueban de uno en uno.
+      - name: Ejecutar pruebas de Go
+        run: go test -race -p 1 -covermode=atomic -coverprofile=coverage.out ./internal/...
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/acortador_test?sslmode=disable
+          TEST_ORACLE_DSN: ${{ env.ORACLE_DSN }}
 
       # Muestra la cobertura por función en el resumen del job.
       - name: Reporte de cobertura
@@ -94,15 +141,16 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           echo "TOTAL_COBERTURA=${total}" >> "$GITHUB_ENV"
 
-      # Guarda el reporte para descargarlo desde la ejecución del workflow.
-      - name: Subir reporte de cobertura
+      # Guarda los reportes para descargarlos desde la ejecución del workflow.
+      - name: Subir reportes
         uses: actions/upload-artifact@v7
         with:
-          name: reporte-cobertura
+          name: reportes-de-calidad
           path: |
             coverage.out
             coverage.txt
             coverage.html
+            pruebas-plsql.txt
 
       - name: Verificar cobertura mínima
         run: |
@@ -112,5 +160,126 @@ jobs:
           fi
           echo "Cobertura ${TOTAL_COBERTURA}%: cumple el mínimo de ${COBERTURA_MINIMA}%."
 
+  carga:
+    name: Prueba de carga masiva
+    needs: verificar
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      oracle:
+        image: gvenzl/oracle-free:23-slim-faststart
+        env:
+          ORACLE_PASSWORD: sys_ci
+          APP_USER: acortador
+          APP_USER_PASSWORD: acortador
+        ports:
+          - 1521:1521
+        options: >-
+          --health-cmd healthcheck.sh
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 30
+
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v7
+
+      - name: Instalar Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
       - name: Compilar
-        run: go build -o bin/server ./cmd/api
+        run: go build -o bin/ ./cmd/migrar ./cmd/carga
+
+      - name: Aplicar las migraciones de Oracle
+        run: ./bin/migrar -esperar 3m
+
+      # Importa 10 000 enlaces y registra 2 000 clics de las dos formas (SQL
+      # en la aplicación y procedimientos almacenados). Falla si se pierde un
+      # registro o si el procedimiento no es al menos el doble de rápido.
+      - name: Importar 10 000 enlaces y registrar 2 000 clics
+        run: |
+          ./bin/carga -registros 10000 -clics 2000 -concurrencia 20 -repeticiones 3 -mejora-minima 2 | tee carga.md
+          cat carga.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Subir resultado de la carga
+        uses: actions/upload-artifact@v7
+        with:
+          name: prueba-de-carga
+          path: carga.md
+
+  desplegar-qa:
+    name: Desplegar en QA con Docker
+    needs: verificar
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v7
+
+      # Mismo comando que en cualquier otra máquina: construye la imagen,
+      # levanta Oracle, aplica las migraciones y arranca el servidor. --wait
+      # termina cuando todo está sano, o falla si algo no arranca.
+      - name: Levantar el entorno
+        run: |
+          inicio="$(date +%s)"
+          docker compose up --build --detach --wait --wait-timeout 300
+          echo "SEGUNDOS_DESPLIEGUE=$(( $(date +%s) - inicio ))" >> "$GITHUB_ENV"
+
+      - name: Mostrar las migraciones aplicadas
+        run: docker compose logs migrar
+
+      - name: Prueba de humo
+        run: scripts/prueba-de-humo.sh http://localhost:3000 | tee humo.txt
+
+      # Los procesos por lotes van en la misma imagen que el servidor.
+      - name: Ejecutar un proceso por lotes
+        run: docker compose exec -T app /lote listar -tamano 5
+
+      - name: Resumen del despliegue
+        run: |
+          {
+            echo "## Despliegue en QA: ${SEGUNDOS_DESPLIEGUE} s"
+            echo
+            echo '```'
+            docker compose ps
+            echo
+            cat humo.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Mostrar los registros si algo falló
+        if: failure()
+        run: docker compose logs --tail 200
+
+      - name: Apagar el entorno
+        if: always()
+        run: docker compose down --volumes
+
+  publicar:
+    name: Publicar la imagen
+    # Solo las versiones integradas en main, y solo si todo lo anterior pasó.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [verificar, carga, desplegar-qa]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v7
+
+      - name: Construir y subir la imagen a GitHub Container Registry
+        env:
+          IMAGEN: ghcr.io/${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+          docker build --tag "$IMAGEN:${GITHUB_SHA::7}" --tag "$IMAGEN:latest" .
+          docker push --all-tags "$IMAGEN"
+          echo "Imagen publicada: \`$IMAGEN:${GITHUB_SHA::7}\`" >> "$GITHUB_STEP_SUMMARY"

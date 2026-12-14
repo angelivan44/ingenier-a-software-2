@@ -30,7 +30,7 @@ var errUso = errors.New("uso: lote <importar|listar|cierre|top|purgar> [opciones
 
 func main() {
 	if err := ejecutar(context.Background(), os.Args[1:], os.Stdout, os.Getenv); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		escribir(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -89,7 +89,7 @@ func importar(ctx context.Context, db *sql.DB, args []string, salida io.Writer, 
 		return err
 	}
 	for _, rechazo := range rechazos {
-		fmt.Fprintf(salida, "línea %d rechazada: %s\n", rechazo.Linea, rechazo.Motivo)
+		escribir(salida, "línea %d rechazada: %s\n", rechazo.Linea, rechazo.Motivo)
 	}
 	if lote.Cantidad() == 0 {
 		return errors.New("el archivo no tiene ninguna fila válida")
@@ -100,7 +100,7 @@ func importar(ctx context.Context, db *sql.DB, args []string, salida io.Writer, 
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(salida, "lote %d: %d insertados, %d rechazados por la base, %d rechazados al leer, en %s\n",
+	escribir(salida, "lote %d: %d insertados, %d rechazados por la base, %d rechazados al leer, en %s\n",
 		resultado.LoteID, resultado.Insertados, resultado.Rechazados, len(rechazos),
 		time.Since(inicio).Round(time.Millisecond))
 	return nil
@@ -119,10 +119,10 @@ func listar(ctx context.Context, db *sql.DB, args []string, salida io.Writer, _ 
 		return err
 	}
 	for _, enlace := range resultado.Enlaces {
-		fmt.Fprintf(salida, "%-30s %8d  %s  %s\n", enlace.Code, enlace.Clicks,
+		escribir(salida, "%-30s %8d  %s  %s\n", enlace.Code, enlace.Clicks,
 			enlace.CreatedAt.Format(time.RFC3339), enlace.URL)
 	}
-	fmt.Fprintf(salida, "página %d: %d de %d enlaces\n", *pagina, len(resultado.Enlaces), resultado.Total)
+	escribir(salida, "página %d: %d de %d enlaces\n", *pagina, len(resultado.Enlaces), resultado.Total)
 	return nil
 }
 
@@ -141,7 +141,7 @@ func cierre(ctx context.Context, db *sql.DB, args []string, salida io.Writer, _ 
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(salida, "cierre del %s: %d clics consolidados en %d enlaces\n",
+	escribir(salida, "cierre del %s: %d clics consolidados en %d enlaces\n",
 		fecha.Format(formatoDia), resultado.Clics, resultado.Enlaces)
 	return nil
 }
@@ -163,9 +163,9 @@ func top(ctx context.Context, db *sql.DB, args []string, salida io.Writer, _ fun
 		return err
 	}
 	for i, visita := range visitas {
-		fmt.Fprintf(salida, "%2d. %-30s %8d  %s\n", i+1, visita.Codigo, visita.Clics, visita.URL)
+		escribir(salida, "%2d. %-30s %8d  %s\n", i+1, visita.Codigo, visita.Clics, visita.URL)
 	}
-	fmt.Fprintf(salida, "%d enlaces con clics consolidados el %s\n", len(visitas), fecha.Format(formatoDia))
+	escribir(salida, "%d enlaces con clics consolidados el %s\n", len(visitas), fecha.Format(formatoDia))
 	return nil
 }
 
@@ -182,7 +182,7 @@ func purgar(ctx context.Context, db *sql.DB, args []string, salida io.Writer, _ 
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(salida, "purga: %d enlaces vencidos eliminados\n", eliminados)
+	escribir(salida, "purga: %d enlaces vencidos eliminados\n", eliminados)
 	return nil
 }
 
@@ -197,4 +197,10 @@ func leerDia(texto string) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("el día debe tener el formato AAAA-MM-DD y llegó %q", texto)
 	}
 	return dia, nil
+}
+
+// escribir imprime en la salida. Si la salida falla (por ejemplo, una tubería
+// cerrada) no hay nada útil que hacer con ese error.
+func escribir(salida io.Writer, formato string, valores ...any) {
+	_, _ = fmt.Fprintf(salida, formato, valores...)
 }
