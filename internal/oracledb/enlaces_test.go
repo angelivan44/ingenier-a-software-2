@@ -230,20 +230,104 @@ func TestEnlacesNoDejaCursoresNiConexionesAbiertas(t *testing.T) {
 	}
 }
 
-func TestEnlacesGuardaVarios(t *testing.T) {
-	db := abrirPrueba(t)
-	existente := guardado(t, db)
-	nuevos := []links.Link{existente}
-	for range 3 {
-		nuevos = append(nuevos, enlaceDePrueba(t, db))
-	}
+// loteDePrueba arma un lote de enlaces nuevos que se borran al terminar.
+func loteDePrueba(t *testing.T, db *sql.DB, cantidad int) *Lote {
+	t.Helper()
 
-	guardados, err := NuevoEnlaces(db).GuardarVarios(context.Background(), nuevos)
+	lote := NuevoLote()
+	prefijo := codigoDePrueba()
+	t.Cleanup(func() {
+		if _, err := db.Exec(`DELETE FROM enlaces WHERE codigo LIKE :1`, prefijo+"%"); err != nil {
+			t.Errorf("no se pudo limpiar: %v", err)
+		}
+	})
+	creado := time.Now().UTC().Truncate(time.Microsecond)
+	for i := range cantidad {
+		enlace := links.Link{Code: fmt.Sprintf("%s_%d", prefijo, i), URL: "https://example.com/lote", CreatedAt: creado}
+		if err := lote.Agregar(enlace); err != nil {
+			t.Fatalf("error inesperado: %v", err)
+		}
+	}
+	return lote
+}
+
+func contarLote(t *testing.T, db *sql.DB, loteID int64) int {
+	t.Helper()
+
+	var total int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM enlaces WHERE lote_id = :1`, loteID).Scan(&total); err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+	return total
+}
+
+func TestImportarGuardaElLoteEnVariosTrozos(t *testing.T) {
+	db := abrirPrueba(t)
+	// Un enlace más que dos trozos completos: obliga a tres llamadas.
+	lote := loteDePrueba(t, db, 2*tamanoTrozo+1)
+
+	resultado, err := NuevoEnlaces(db).Importar(context.Background(), lote)
 	if err != nil {
 		t.Fatalf("error inesperado: %v", err)
 	}
-	if guardados != 3 {
-		t.Errorf("guardados = %d, se esperaban 3 (el repetido se salta)", guardados)
+
+	if resultado.Insertados != lote.Cantidad() || resultado.Rechazados != 0 || resultado.LoteID == 0 {
+		t.Errorf("resultado inesperado: %+v", resultado)
+	}
+	if guardados := contarLote(t, db, resultado.LoteID); guardados != lote.Cantidad() {
+		t.Errorf("enlaces con el número de lote = %d, se esperaban %d", guardados, lote.Cantidad())
+	}
+}
+
+func TestImportarApartaLosRechazados(t *testing.T) {
+	db := abrirPrueba(t)
+	existente := guardado(t, db)
+	lote := loteDePrueba(t, db, 3)
+	if err := lote.Agregar(existente); err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+	invalido := enlaceDePrueba(t, db)
+	invalido.URL = "sin-esquema"
+	if err := lote.Agregar(invalido); err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+
+	resultado, err := NuevoEnlaces(db).Importar(context.Background(), lote)
+	if err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+
+	if resultado.Insertados != 3 || resultado.Rechazados != 2 {
+		t.Errorf("resultado = %+v, se esperaban 3 insertados y 2 rechazados", resultado)
+	}
+}
+
+func TestImportarRechazaUnLoteVacio(t *testing.T) {
+	db := abrirPrueba(t)
+
+	if _, err := NuevoEnlaces(db).Importar(context.Background(), NuevoLote()); !errors.Is(err, ErrLoteInvalido) {
+		t.Fatalf("error = %v, se esperaba ErrLoteInvalido", err)
+	}
+}
+
+func TestImportarDeshaceTodoSiSeCancela(t *testing.T) {
+	db := abrirPrueba(t)
+	lote := loteDePrueba(t, db, tamanoTrozo+1)
+	ctx, cancelar := context.WithCancel(context.Background())
+	// Se cancela antes de empezar: ningún trozo debe quedar guardado.
+	cancelar()
+
+	if _, err := NuevoEnlaces(db).Importar(ctx, lote); err == nil {
+		t.Fatal("se esperaba un error por la cancelación")
+	}
+
+	var guardados int
+	prefijo := lote.filas[0].Codigo[:len(lote.filas[0].Codigo)-2]
+	if err := db.QueryRow(`SELECT COUNT(*) FROM enlaces WHERE codigo LIKE :1`, prefijo+"%").Scan(&guardados); err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+	if guardados != 0 {
+		t.Errorf("quedaron %d enlaces de un lote cancelado", guardados)
 	}
 }
 

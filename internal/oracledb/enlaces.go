@@ -3,7 +3,7 @@ package oracledb
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+	"fmt"
 	"time"
 
 	go_ora "github.com/sijms/go-ora/v2"
@@ -13,6 +13,10 @@ import (
 
 // formatoFecha es el formato de fecha que espera pkg_enlaces.importar_lote.
 const formatoFecha = "2006-01-02T15:04:05.000000-07:00"
+
+// tamanoTrozo es cuántos enlaces viajan en cada llamada a importar_lote.
+// Acota el tamaño del CLOB y la memoria que usa el motor por llamada.
+const tamanoTrozo = 5000
 
 // Enlaces guarda los enlaces en Oracle llamando a pkg_enlaces. Cumple
 // links.Store, así las reglas de negocio no saben qué base hay detrás.
@@ -36,41 +40,54 @@ func (e *Enlaces) Save(ctx context.Context, enlace links.Link) error {
 	return traducir(err)
 }
 
-// GuardarVarios guarda varios enlaces en una sola llamada y devuelve cuántos
-// guardó. Los que ya existen se saltan.
-func (e *Enlaces) GuardarVarios(ctx context.Context, enlaces []links.Link) (int, error) {
-	type fila struct {
-		Codigo    string  `json:"codigo"`
-		URL       string  `json:"url"`
-		CreadoEn  string  `json:"creado_en"`
-		ExpiraEn  *string `json:"expira_en"`
-		TokenHash *string `json:"token_hash"`
-	}
-	filas := make([]fila, 0, len(enlaces))
-	for _, enlace := range enlaces {
-		f := fila{Codigo: enlace.Code, URL: enlace.URL, CreadoEn: enlace.CreatedAt.UTC().Format(formatoFecha)}
-		if !enlace.ExpiresAt.IsZero() {
-			expira := enlace.ExpiresAt.UTC().Format(formatoFecha)
-			f.ExpiraEn = &expira
-		}
-		if enlace.DeleteTokenHash != "" {
-			f.TokenHash = &enlace.DeleteTokenHash
-		}
-		filas = append(filas, f)
-	}
-	lote, err := json.Marshal(filas)
+// ResultadoLote resume una importación.
+type ResultadoLote struct {
+	// LoteID es el número que Oracle asignó al lote.
+	LoteID int64
+	// Insertados son los enlaces guardados.
+	Insertados int
+	// Rechazados son los que Oracle no aceptó: código ya existente o un dato
+	// que no cumple las reglas del esquema. El motivo queda en la auditoría.
+	Rechazados int
+}
+
+// Importar guarda el lote llamando a pkg_enlaces.importar_lote. Lo envía en
+// trozos dentro de una sola transacción: si un trozo falla no queda nada del
+// lote. Los enlaces rechazados no impiden guardar los demás.
+func (e *Enlaces) Importar(ctx context.Context, lote *Lote) (ResultadoLote, error) {
+	var resultado ResultadoLote
+	trozos, err := lote.trozos(tamanoTrozo)
 	if err != nil {
-		return 0, err
+		return resultado, err
+	}
+	if len(trozos) == 0 {
+		return resultado, fmt.Errorf("%w: está vacío", ErrLoteInvalido)
 	}
 
-	var loteID, insertados, rechazados sql.NullInt64
-	_, err = e.db.ExecContext(ctx, `BEGIN pkg_enlaces.importar_lote(:1, :2, :3, :4); END;`,
-		go_ora.Clob{String: string(lote), Valid: true},
-		sql.Out{Dest: &loteID, In: true}, sql.Out{Dest: &insertados}, sql.Out{Dest: &rechazados})
+	transaccion, err := e.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, traducir(err)
+		return resultado, fmt.Errorf("iniciar transacción: %w", err)
 	}
-	return int(insertados.Int64), nil
+	// Rollback no hace nada si la transacción ya se confirmó.
+	defer func() { _ = transaccion.Rollback() }()
+
+	var loteID sql.NullInt64
+	for _, trozo := range trozos {
+		var insertados, rechazados sql.NullInt64
+		_, err := transaccion.ExecContext(ctx, `BEGIN pkg_enlaces.importar_lote(:1, :2, :3, :4); END;`,
+			go_ora.Clob{String: trozo, Valid: true},
+			sql.Out{Dest: &loteID, In: true}, sql.Out{Dest: &insertados}, sql.Out{Dest: &rechazados})
+		if err != nil {
+			return ResultadoLote{}, traducir(err)
+		}
+		resultado.Insertados += int(insertados.Int64)
+		resultado.Rechazados += int(rechazados.Int64)
+	}
+	if err := transaccion.Commit(); err != nil {
+		return ResultadoLote{}, fmt.Errorf("confirmar el lote: %w", err)
+	}
+	resultado.LoteID = loteID.Int64
+	return resultado, nil
 }
 
 // Find devuelve el enlace o links.ErrNotFound si el código no existe.
