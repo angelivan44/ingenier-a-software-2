@@ -64,7 +64,7 @@ func main() {
 	flag.Parse()
 
 	if err := ejecutar(context.Background(), o, os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		escribir(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -104,17 +104,17 @@ func ejecutar(ctx context.Context, o opciones, salida io.Writer) error {
 	ca, cd := mediana(clicAntes), mediana(clicDespues)
 	mejora := ia.duracion.Seconds() / id.duracion.Seconds()
 
-	fmt.Fprintf(salida, "Prueba de carga contra Oracle (mediana de %d repeticiones)\n\n", o.repeticiones)
-	fmt.Fprintf(salida, "| Escenario | Forma | Operaciones | Tiempo total | Operaciones/s | p50 | p95 |\n")
-	fmt.Fprintf(salida, "|---|---|---:|---:|---:|---:|---:|\n")
+	escribir(salida, "Prueba de carga contra Oracle (mediana de %d repeticiones)\n\n", o.repeticiones)
+	escribir(salida, "| Escenario | Forma | Operaciones | Tiempo total | Operaciones/s | p50 | p95 |\n")
+	escribir(salida, "|---|---|---:|---:|---:|---:|---:|\n")
 	fila(salida, fmt.Sprintf("Importar %d enlaces", o.registros), "Antes: INSERT fila por fila", ia)
 	fila(salida, fmt.Sprintf("Importar %d enlaces", o.registros), "Después: pkg_enlaces.importar_lote", id)
 	fila(salida, fmt.Sprintf("%d clics, %d simultáneos", o.clics, o.concurrencia), "Antes: 3 sentencias + COMMIT", ca)
 	fila(salida, fmt.Sprintf("%d clics, %d simultáneos", o.clics, o.concurrencia), "Después: pkg_enlaces.registrar_clic", cd)
-	fmt.Fprintf(salida, "\nImportación por lote: %.1f veces más rápida.\n", mejora)
-	fmt.Fprintf(salida, "Registro de clics: %.1f veces más operaciones por segundo.\n", cd.porSegundo()/ca.porSegundo())
+	escribir(salida, "\nImportación por lote: %.1f veces más rápida.\n", mejora)
+	escribir(salida, "Registro de clics: %.1f veces más operaciones por segundo.\n", cd.porSegundo()/ca.porSegundo())
 
-	fmt.Fprintf(salida, "\nTiempo total de cada repetición:\n")
+	escribir(salida, "\nTiempo total de cada repetición:\n")
 	detalle(salida, "Importar, antes", importarAntes)
 	detalle(salida, "Importar, después", importarDespues)
 	detalle(salida, "Clics, antes", clicAntes)
@@ -131,18 +131,18 @@ func fila(salida io.Writer, escenario, forma string, m medicion) {
 	if len(m.latencias) > 0 {
 		p50, p95 = milisegundos(m.percentil(0.50)), milisegundos(m.percentil(0.95))
 	}
-	fmt.Fprintf(salida, "| %s | %s | %d | %s | %.0f | %s | %s |\n",
+	escribir(salida, "| %s | %s | %d | %s | %.0f | %s | %s |\n",
 		escenario, forma, m.operaciones, milisegundos(m.duracion), m.porSegundo(), p50, p95)
 }
 
 // detalle muestra todas las repeticiones, no solo la mediana, para que se
 // vea cuánto varían.
 func detalle(salida io.Writer, nombre string, mediciones []medicion) {
-	fmt.Fprintf(salida, "- %s:", nombre)
+	escribir(salida, "- %s:", nombre)
 	for _, m := range mediciones {
-		fmt.Fprintf(salida, " %s", milisegundos(m.duracion))
+		escribir(salida, " %s", milisegundos(m.duracion))
 	}
-	fmt.Fprintln(salida)
+	escribir(salida, "\n")
 }
 
 func milisegundos(d time.Duration) string {
@@ -292,6 +292,12 @@ func contar(ctx context.Context, db *sql.DB, prefijo string) (int, error) {
 // limpiar borra todo lo que creó la prueba; los clics se van en cascada.
 func limpiar(db *sql.DB, prefijo string) {
 	if _, err := db.Exec(`DELETE FROM enlaces WHERE codigo LIKE :1`, prefijo+"%"); err != nil {
-		fmt.Fprintln(os.Stderr, "no se pudo limpiar:", err)
+		escribir(os.Stderr, "no se pudo limpiar: %v\n", err)
 	}
+}
+
+// escribir imprime en la salida. Si la salida falla (por ejemplo, una tubería
+// cerrada) no hay nada útil que hacer con ese error.
+func escribir(salida io.Writer, formato string, valores ...any) {
+	_, _ = fmt.Fprintf(salida, formato, valores...)
 }
