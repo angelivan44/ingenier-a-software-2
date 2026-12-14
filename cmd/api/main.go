@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/angelivan44/ingenier-a-software-2/internal/links"
+	"github.com/angelivan44/ingenier-a-software-2/internal/oracledb"
 	"github.com/angelivan44/ingenier-a-software-2/internal/server"
 )
 
@@ -35,10 +36,8 @@ func main() {
 // ORACLE_DSN, Postgres si hay DATABASE_URL y, si no, memoria para probar sin
 // base de datos.
 func newStore() (links.Store, error) {
-	if oracleDSN := os.Getenv("ORACLE_DSN"); oracleDSN != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
-		defer cancel()
-		return links.NewOracleStore(ctx, oracleDSN, 20, 5, 30*time.Minute, 5*time.Minute)
+	if os.Getenv("ORACLE_DSN") != "" {
+		return newOracleStore()
 	}
 
 	databaseURL := os.Getenv("DATABASE_URL")
@@ -50,4 +49,20 @@ func newStore() (links.Store, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer cancel()
 	return links.NewPostgresStore(ctx, databaseURL)
+}
+
+// newOracleStore abre el pool de Oracle con la configuración del entorno. El
+// pool vive mientras viva el servidor.
+func newOracleStore() (links.Store, error) {
+	config, err := oracledb.ConfigDesdeEntorno(os.Getenv)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
+	defer cancel()
+	db, err := oracledb.Abrir(ctx, config)
+	if err != nil {
+		return nil, err
+	}
+	return oracledb.NuevoEnlaces(db), nil
 }
