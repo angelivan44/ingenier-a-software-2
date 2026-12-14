@@ -562,3 +562,55 @@ func TestCreateRechazaURLDelPropioAcortador(t *testing.T) {
 		})
 	}
 }
+
+func TestPrepareArmaElEnlaceSinGuardarlo(t *testing.T) {
+	store := NewMemoryStore()
+	ahora := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	service := NewServiceWithClock(store, func() time.Time { return ahora })
+
+	link, err := service.Prepare(NewLink{URL: " https://example.com/campana ", Alias: "campana", ExpiresInDays: 7})
+	if err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+
+	if link.Code != "campana" || link.URL != "https://example.com/campana" || !link.CreatedAt.Equal(ahora) ||
+		!link.ExpiresAt.Equal(ahora.AddDate(0, 0, 7)) || link.DeleteToken == "" {
+		t.Errorf("enlace inesperado: %+v", link)
+	}
+	if _, err := store.Find(context.Background(), "campana"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Prepare no debe guardar el enlace: %v", err)
+	}
+}
+
+func TestPrepareGeneraCodigoSiNoHayAlias(t *testing.T) {
+	service := NewService(NewMemoryStore())
+
+	link, err := service.Prepare(NewLink{URL: "https://example.com"})
+	if err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+	if len(link.Code) != codeLength {
+		t.Errorf("código = %q, se esperaban %d caracteres", link.Code, codeLength)
+	}
+}
+
+func TestPrepareAplicaLasMismasReglasQueCreate(t *testing.T) {
+	service := NewService(NewMemoryStore())
+	casos := map[string]struct {
+		input    NewLink
+		esperado error
+	}{
+		"URL inválida":          {NewLink{URL: "ftp://example.com"}, ErrInvalidURL},
+		"enlace al acortador":   {NewLink{URL: "https://corto.pe/x", ServiceHost: "corto.pe"}, ErrSelfLink},
+		"expiración fuera":      {NewLink{URL: "https://example.com", ExpiresInDays: 366}, ErrInvalidExpiration},
+		"alias reservado":       {NewLink{URL: "https://example.com", Alias: "api"}, ErrInvalidAlias},
+		"alias demasiado corto": {NewLink{URL: "https://example.com", Alias: "ab"}, ErrInvalidAlias},
+	}
+	for nombre, caso := range casos {
+		t.Run(nombre, func(t *testing.T) {
+			if _, err := service.Prepare(caso.input); !errors.Is(err, caso.esperado) {
+				t.Errorf("error = %v, se esperaba %v", err, caso.esperado)
+			}
+		})
+	}
+}

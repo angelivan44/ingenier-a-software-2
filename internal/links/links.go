@@ -139,6 +139,25 @@ func (s *Service) Create(ctx context.Context, input NewLink) (Link, error) {
 	return s.createWithRandomCode(ctx, target, input.ExpiresInDays)
 }
 
+// Prepare valida los datos y arma el enlace sin guardarlo, con las mismas
+// reglas que Create. Sirve para importar muchos enlaces de una vez: quien
+// llama los junta y los guarda en un solo lote.
+func (s *Service) Prepare(input NewLink) (Link, error) {
+	target, err := validateNewLink(input)
+	if err != nil {
+		return Link{}, err
+	}
+	code := input.Alias
+	if code != "" {
+		if err := validateAlias(code); err != nil {
+			return Link{}, err
+		}
+	} else if code, err = generateCode(); err != nil {
+		return Link{}, fmt.Errorf("generar código: %w", err)
+	}
+	return s.newLink(code, target, input.ExpiresInDays)
+}
+
 // validateNewLink revisa la URL, que no apunte al acortador y el plazo de
 // expiración. Devuelve la URL sin espacios.
 func validateNewLink(input NewLink) (string, error) {

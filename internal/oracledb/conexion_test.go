@@ -110,3 +110,15 @@ func TestTraducirDejaPasarLosDemasErrores(t *testing.T) {
 		t.Error("un error de Oracle fuera del catálogo debe devolverse igual")
 	}
 }
+
+func TestTraducirDejaSoloElMensajeDeNegocio(t *testing.T) {
+	original := &network.OracleError{ErrCode: 20003, ErrMsg: "ORA-20003: el tamaño de página debe estar entre 1 y 100\n" +
+		"ORA-06512: at \"ACORTADOR.PKG_ERRORES\", line 5\nORA-06512: at line 1\n"}
+
+	mensaje := traducir(original).Error()
+
+	esperado := "la base de datos rechazó un dato: ORA-20003: el tamaño de página debe estar entre 1 y 100"
+	if mensaje != esperado {
+		t.Errorf("mensaje = %q, se esperaba %q", mensaje, esperado)
+	}
+}

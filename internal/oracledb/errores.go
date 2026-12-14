@@ -3,6 +3,7 @@ package oracledb
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/sijms/go-ora/v2/network"
 
@@ -52,5 +53,12 @@ func traducir(err error) error {
 	if !conocido {
 		return err
 	}
-	return fmt.Errorf("%w: %s", dominio, oracle.ErrMsg)
+	return fmt.Errorf("%w: %s", dominio, primeraLinea(oracle.ErrMsg))
+}
+
+// primeraLinea deja solo el mensaje de negocio. Oracle agrega después una
+// línea ORA-06512 por cada nivel de la pila de llamadas PL/SQL.
+func primeraLinea(mensaje string) string {
+	linea, _, _ := strings.Cut(mensaje, "\n")
+	return strings.TrimSpace(linea)
 }
