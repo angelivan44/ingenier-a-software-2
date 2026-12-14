@@ -47,6 +47,18 @@ func ejecutar(ctx context.Context, dsn, dir string, esperar time.Duration, prueb
 		return err
 	}
 
+	if err := migrar(ctx, db, dir); err != nil {
+		return err
+	}
+	if pruebas {
+		return correrPruebas(ctx, db)
+	}
+	return nil
+}
+
+// migrar aplica los scripts pendientes e informa cuáles aplicó. Sin dir usa
+// los scripts incluidos en el binario.
+func migrar(ctx context.Context, db *sql.DB, dir string) error {
 	origen := oracle.Migraciones()
 	if dir != "" {
 		origen = os.DirFS(dir)
@@ -64,10 +76,6 @@ func ejecutar(ctx context.Context, dsn, dir string, esperar time.Duration, prueb
 		return err
 	}
 	log.Printf("esquema al día: %d scripts aplicados ahora, %d ya estaban", len(resultado.Aplicados), resultado.Omitidos)
-
-	if pruebas {
-		return correrPruebas(ctx, db)
-	}
 	return nil
 }
 

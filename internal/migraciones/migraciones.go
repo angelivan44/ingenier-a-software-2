@@ -143,26 +143,40 @@ func Aplicar(ctx context.Context, db *sql.DB, scripts []Script) (Resultado, erro
 		return resultado, err
 	}
 
-	for _, script := range scripts {
-		if checksum, ya := aplicados[script.Version]; ya && checksum != script.Checksum {
-			return resultado, fmt.Errorf("%w: %s", ErrScriptModificado, script.Archivo)
-		}
+	if err := verificarAplicados(scripts, aplicados); err != nil {
+		return resultado, err
 	}
 	for _, script := range scripts {
 		if _, ya := aplicados[script.Version]; ya {
 			resultado.Omitidos++
 			continue
 		}
-		inicio := time.Now()
-		if err := Ejecutar(ctx, db, script); err != nil {
-			return resultado, err
-		}
-		if err := anotar(ctx, db, script, time.Since(inicio)); err != nil {
+		if err := aplicarUno(ctx, db, script); err != nil {
 			return resultado, err
 		}
 		resultado.Aplicados = append(resultado.Aplicados, script)
 	}
 	return resultado, nil
+}
+
+// verificarAplicados falla si algún script ya aplicado tiene ahora otro
+// contenido. Se revisan todos antes de ejecutar el primero.
+func verificarAplicados(scripts []Script, aplicados map[int]string) error {
+	for _, script := range scripts {
+		if checksum, ya := aplicados[script.Version]; ya && checksum != script.Checksum {
+			return fmt.Errorf("%w: %s", ErrScriptModificado, script.Archivo)
+		}
+	}
+	return nil
+}
+
+// aplicarUno ejecuta un script y lo anota en el historial con su duración.
+func aplicarUno(ctx context.Context, db *sql.DB, script Script) error {
+	inicio := time.Now()
+	if err := Ejecutar(ctx, db, script); err != nil {
+		return err
+	}
+	return anotar(ctx, db, script, time.Since(inicio))
 }
 
 // Ejecutar corre las sentencias del script sin anotarlo en el historial y

@@ -179,17 +179,24 @@ func medirImportacion(ctx context.Context, db *sql.DB, o opciones, prefijo strin
 	}
 	despues = medicion{operaciones: o.registros, duracion: time.Since(inicio)}
 
+	if resultado.Rechazados != 0 {
+		return antes, despues, fmt.Errorf("el lote rechazó %d enlaces", resultado.Rechazados)
+	}
+	return antes, despues, verificarImportacion(ctx, db, prefijo, o.registros)
+}
+
+// verificarImportacion comprueba que las dos formas guardaron todas las filas.
+func verificarImportacion(ctx context.Context, db *sql.DB, prefijo string, esperados int) error {
 	for _, forma := range []string{"a", "d"} {
 		guardados, err := contar(ctx, db, prefijo+forma)
 		if err != nil {
-			return antes, despues, err
+			return err
 		}
-		if guardados != o.registros || resultado.Rechazados != 0 {
-			return antes, despues, fmt.Errorf("la forma %q dejó %d enlaces de %d (rechazados: %d)",
-				forma, guardados, o.registros, resultado.Rechazados)
+		if guardados != esperados {
+			return fmt.Errorf("la forma %q dejó %d enlaces de %d", forma, guardados, esperados)
 		}
 	}
-	return antes, despues, nil
+	return nil
 }
 
 // medirClics registra visitas simultáneas repartidas entre 50 enlaces y
@@ -222,20 +229,26 @@ func medirClics(ctx context.Context, db *sql.DB, o opciones, prefijo string) (an
 		return antes, despues, err
 	}
 
+	return antes, despues, verificarClics(ctx, db, prefijo, int64(2*o.clics))
+}
+
+// verificarClics comprueba que el contador de los enlaces y la bitácora de
+// clics suman lo mismo que las visitas hechas.
+func verificarClics(ctx context.Context, db *sql.DB, prefijo string, esperados int64) error {
 	var contados, anotados int64
-	err = db.QueryRowContext(ctx, `SELECT NVL(SUM(clics), 0) FROM enlaces WHERE codigo LIKE :1`, prefijo+"%").Scan(&contados)
+	err := db.QueryRowContext(ctx, `SELECT NVL(SUM(clics), 0) FROM enlaces WHERE codigo LIKE :1`, prefijo+"%").Scan(&contados)
 	if err != nil {
-		return antes, despues, err
+		return err
 	}
 	err = db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM clics c JOIN enlaces e ON e.id = c.enlace_id WHERE e.codigo LIKE :1`, prefijo+"%").Scan(&anotados)
 	if err != nil {
-		return antes, despues, err
+		return err
 	}
-	if esperados := int64(2 * o.clics); contados != esperados || anotados != esperados {
-		return antes, despues, fmt.Errorf("se perdieron clics: contador %d, bitácora %d, esperados %d", contados, anotados, esperados)
+	if contados != esperados || anotados != esperados {
+		return fmt.Errorf("se perdieron clics: contador %d, bitácora %d, esperados %d", contados, anotados, esperados)
 	}
-	return antes, despues, nil
+	return nil
 }
 
 // visitarEnParalelo reparte las visitas entre o.concurrencia trabajadores.

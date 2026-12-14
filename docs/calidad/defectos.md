@@ -14,6 +14,13 @@ Severidad:
 | D-02 | Se aceptan enlaces que apuntan al propio acortador | Media | `fix/enlace-al-propio-acortador` | Resuelto |
 | D-03 | Se aceptan datos después del JSON | Baja | `fix/json-con-datos-extra` | Resuelto |
 | D-04 | Rutas y métodos desconocidos responden texto plano | Baja | `fix/errores-en-json` | Resuelto |
+| D-05 | `cierre_diario` responde ORA-01086 en vez del error de negocio | Media | `feature/pruebas-plsql` | Resuelto |
+| D-06 | La importación entra en pánico con una fila CSV mal formada | Media | `feature/procesos-por-lotes` | Resuelto |
+| D-07 | Los comandos no revisan errores de escritura (5 observaciones del linter) | Baja | `feature/ci-cd-oracle` | Resuelto |
+| D-08 | El pipeline renombró el check obligatorio y bloqueaba la integración | Media | `feature/ci-cd-oracle` | Resuelto |
+| D-09 | Cuatro funciones nuevas con complejidad ciclomática entre 8 y 10 | Baja | `feature/calidad-y-documentacion` | Resuelto |
+
+Los defectos D-05 a D-09 aparecieron durante la Evaluación Final, antes de integrar en `develop`. Se corrigieron en la misma rama donde se detectaron y no tienen Issue propio.
 
 ---
 
@@ -124,3 +131,68 @@ Severidad:
 ```
 
 **Corrección:** `jsonErrors` envuelve el enrutador. Cuando ninguna ruta coincide, responde el mismo código en JSON y conserva la cabecera `Allow`.
+
+---
+
+## D-05 · `cierre_diario` responde ORA-01086 en vez del error de negocio
+
+**Descripción:** `pkg_mantenimiento.cierre_diario` validaba el parámetro antes de crear el `SAVEPOINT sp_cierre`. Con un día nulo lanzaba `-20003`, el manejador de errores hacía `ROLLBACK TO SAVEPOINT sp_cierre` y, como el savepoint aún no existía, Oracle respondía `ORA-01086`. La aplicación recibía un error técnico que no está en el catálogo. `pkg_enlaces.importar_lote` tenía el mismo orden.
+
+**Resultado esperado:** `ORA-20003: falta el día a cerrar`.
+
+**Resultado obtenido:** `ORA-01086: savepoint 'SP_CIERRE' never established in this session or is invalid`.
+
+**Severidad:** Media. No daña datos, pero rompe el contrato de errores con la aplicación.
+
+**Prueba que lo detecta:** `pkg_pruebas.cierre_exige_dia`.
+
+```
+FALLA  cierre_exige_dia: ORA-01086: savepoint 'SP_CIERRE' never established in this session or is invalid
+pruebas PL/SQL: 33 ejecutadas, 1 fallidas
+```
+
+**Corrección:** el `SAVEPOINT` pasa a ser la primera sentencia de los dos procedimientos (commit `fix: crea el SAVEPOINT antes de validar en cierre_diario e importar_lote`).
+
+## D-06 · La importación entra en pánico con una fila CSV mal formada
+
+**Descripción:** `importacion.LeerCSV` pedía la posición de la fila (`FieldPos`) antes de revisar si la lectura había fallado. Con una comilla sin cerrar, la biblioteca `encoding/csv` no devuelve campos y `FieldPos` entra en pánico: el proceso de importación se caía en vez de informar la línea.
+
+**Resultado esperado:** la fila aparece como rechazada con su número de línea y la lectura continúa.
+
+**Resultado obtenido:** `panic: out of range index passed to FieldPos`.
+
+**Severidad:** Media. Un archivo mal exportado tumbaba el proceso por lotes.
+
+**Prueba que lo detecta:** `TestLeerCSVRechazaComillasMalCerradas` (`internal/importacion/importacion_test.go`).
+
+**Corrección:** `FieldPos` se llama solo después de una lectura correcta.
+
+## D-07 · Los comandos no revisan errores de escritura
+
+**Descripción:** `golangci-lint` reportó cinco observaciones en `cmd/carga`, `cmd/lote` y `cmd/migrar`: cuatro de `errcheck` por llamadas a `fmt.Fprintf` sin revisar el error y una de `staticcheck` (ST1023) por un tipo redundante.
+
+**Severidad:** Baja. No cambia el comportamiento, pero el pipeline exige cero observaciones.
+
+**Cómo se detectó:** análisis estático, antes del primer push.
+
+**Corrección:** las escrituras se centralizan en una función `escribir` (commit `fix: corrige las observaciones de golangci-lint en los comandos`).
+
+## D-08 · El pipeline renombró el check obligatorio
+
+**Descripción:** al ampliar el pipeline, el job `Verificar código` pasó a llamarse `Verificar código y base de datos`. La protección de `develop` y `main` exige un check con el nombre original: con el nombre nuevo el check nunca se reportaba y ningún pull request se habría podido fusionar.
+
+**Severidad:** Media. Bloqueaba la integración.
+
+**Cómo se detectó:** GitHub rechazó el push a `develop` con `Required status check "Verificar código" is expected`.
+
+**Corrección:** el job conserva su nombre y un comentario explica por qué (commit `ci: conserva el nombre del check obligatorio "Verificar código"`).
+
+## D-09 · Funciones nuevas con complejidad alta
+
+**Descripción:** la medición de complejidad ciclomática del código nuevo mostró `Aplicar` y `medirClics` con 10, `ejecutar` (migrar) y `medirImportacion` con 9, e `importar` y `LeerCSV` con 8. El Consolidado 2 había dejado el máximo en 6.
+
+**Severidad:** Baja. Funcionan y están probadas, pero son las más difíciles de modificar.
+
+**Cómo se detectó:** métrica de complejidad, al preparar el cuadro comparativo.
+
+**Corrección:** Extract Function en las seis; la máxima baja a 7 (commit `refactor: reduce la complejidad del runner, la importación y los comandos`).

@@ -46,12 +46,32 @@ Tiempo total de cada repetición:
 Una corrida anterior del mismo día dio 6460.0 ms contra 303.1 ms en la
 importación y 675.5 ms contra 559.3 ms en los clics.
 
+## Resultado en el pipeline
+
+Runner `ubuntu-latest` de GitHub Actions (4 CPU compartidas), Oracle Database
+Free como contenedor de servicio, ejecución 49187983354 del 13 de diciembre de
+2026. Mediana de 3 repeticiones.
+
+| Escenario | Forma | Operaciones | Tiempo total | Operaciones/s | p50 | p95 |
+|---|---|---:|---:|---:|---:|---:|
+| Importar 10000 enlaces | Antes: INSERT fila por fila | 10000 | 7207.0 ms | 1388 | — | — |
+| Importar 10000 enlaces | Después: pkg_enlaces.importar_lote | 10000 | 427.6 ms | 23386 | — | — |
+| 2000 clics, 20 simultáneos | Antes: 3 sentencias + COMMIT | 2000 | 948.2 ms | 2109 | 8.8 ms | 15.4 ms |
+| 2000 clics, 20 simultáneos | Después: pkg_enlaces.registrar_clic | 2000 | 926.7 ms | 2158 | 7.6 ms | 14.7 ms |
+
+En el pipeline la importación fue 16.9 veces más rápida y los clics quedaron
+prácticamente iguales (1.02 veces).
+
 ## Lectura de los resultados
+
+Las cifras de esta sección son las de la máquina de desarrollo.
+
 
 - **Importación: 21.7 veces más rápida.** La diferencia no está en el `INSERT`
   sino en los 10 000 viajes de red y los 10 000 `COMMIT`. Con el lote, la base
   recibe todo en dos llamadas y escribe el redo una vez.
-- **Clics: 1.2 veces más operaciones por segundo.** La mejora es modesta. El
+- **Clics: entre 1.0 y 1.2 veces.** La mejora es modesta en local y nula en el
+  pipeline. El
   procedimiento ahorra viajes de red, pero el costo que domina es el `COMMIT`
   de cada visita, que es igual en las dos formas. La mediana baja de 4.7 a
   4.0 ms; el p95 no mejora (8.5 contra 11.2 ms) porque con 20 visitas
