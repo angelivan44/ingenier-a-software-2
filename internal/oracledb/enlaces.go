@@ -100,13 +100,52 @@ func (e *Enlaces) Find(ctx context.Context, codigo string) (links.Link, error) {
 // enlace actualizado. Todo ocurre dentro de pkg_enlaces.registrar_clic.
 func (e *Enlaces) IncrementClicks(ctx context.Context, codigo string) (links.Link, error) {
 	return e.unEnlace(ctx, `BEGIN pkg_enlaces.registrar_clic(:1, :2, :3); END;`,
-		func(cursor *go_ora.RefCursor) []any { return []any{codigo, time.Now().UTC(), sql.Out{Dest: cursor}} })
+		argumentosDeClic(codigo, time.Now()))
+}
+
+// argumentosDeClic arma los parámetros de registrar_clic: código, instante
+// de la visita en UTC y el cursor de salida.
+func argumentosDeClic(codigo string, cuando time.Time) func(*go_ora.RefCursor) []any {
+	return func(cursor *go_ora.RefCursor) []any {
+		return []any{codigo, cuando.UTC(), sql.Out{Dest: cursor}}
+	}
 }
 
 // Delete borra el enlace o devuelve links.ErrNotFound si el código no existe.
 func (e *Enlaces) Delete(ctx context.Context, codigo string) error {
 	_, err := e.db.ExecContext(ctx, `BEGIN pkg_enlaces.eliminar(:1); END;`, codigo)
 	return traducir(err)
+}
+
+// Pagina es una página del listado de enlaces.
+type Pagina struct {
+	Enlaces []links.Link
+	// Total es la cantidad de enlaces en toda la base, no solo en la página.
+	Total int64
+}
+
+// Listar devuelve una página de enlaces, del más reciente al más antiguo.
+// La primera página es la 1. Devuelve ErrDatoInvalido si la página es menor
+// a 1 o el tamaño no está entre 1 y 100.
+func (e *Enlaces) Listar(ctx context.Context, pagina, tamano int) (Pagina, error) {
+	var resultado Pagina
+	err := leerCursor(ctx, e.db, `BEGIN :1 := pkg_enlaces.listar(:2, :3); END;`,
+		func(cursor *go_ora.RefCursor) []any { return []any{sql.Out{Dest: cursor}, pagina, tamano} },
+		func(filas *sql.Rows) error {
+			enlace, err := leerEnlace(filas)
+			resultado.Enlaces = append(resultado.Enlaces, enlace)
+			return err
+		})
+	if err != nil {
+		return Pagina{}, err
+	}
+
+	var total sql.NullInt64
+	if _, err := e.db.ExecContext(ctx, `BEGIN :1 := pkg_enlaces.contar; END;`, sql.Out{Dest: &total}); err != nil {
+		return Pagina{}, traducir(err)
+	}
+	resultado.Total = total.Int64
+	return resultado, nil
 }
 
 // unEnlace ejecuta un bloque que devuelve un cursor de cero o una fila.
