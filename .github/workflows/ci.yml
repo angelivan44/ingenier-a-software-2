@@ -30,7 +30,9 @@ permissions:
 
 jobs:
   verificar:
-    name: Verificar código y base de datos
+    # El nombre es el del check obligatorio en la protección de develop y main:
+    # si cambia, ningún pull request se puede fusionar.
+    name: Verificar código
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
